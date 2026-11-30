@@ -129,10 +129,12 @@ export default function AdminProducts() {
   }
 
   async function uploadImage(file) {
+    if (!/^image\/(png|jpe?g|webp|gif)$/.test(file.type)) { alert('PNG · JPG · WEBP · GIF 파일만 올릴 수 있어요.'); return null }
+    if (file.size > 5 * 1024 * 1024) { alert('5MB 이하 이미지만 올릴 수 있어요.'); return null }
     setUploading(true)
-    const ext = file.name.split('.').pop()
-    const path = `products/${Date.now()}.${ext}`
-    const { error } = await supabase.storage.from('product-images').upload(path, file)
+    const ext = (file.name.split('.').pop() || 'png').toLowerCase()
+    const path = `products/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`
+    const { error } = await supabase.storage.from('product-images').upload(path, file, { contentType: file.type, cacheControl: '31536000' })
     if (error) { alert('이미지 업로드 실패: ' + error.message); setUploading(false); return null }
     const { data } = supabase.storage.from('product-images').getPublicUrl(path)
     setUploading(false)
@@ -418,40 +420,53 @@ export default function AdminProducts() {
                 </div>
               </div>
 
-              {/* 이미지 업로드 */}
+              {/* 이미지: 파일 업로드 또는 링크 */}
               <div>
                 <label className="text-xs text-gray-500 mb-1 block">제품 이미지</label>
-                {form.image_url && (
-                  <img src={form.image_url} alt="" className="w-24 h-24 object-cover rounded-lg border mb-2" />
-                )}
-                <div className="flex gap-2">
-                  <input
-                    ref={fileRef}
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={async e => {
-                      const file = e.target.files[0]
-                      if (file) {
-                        const url = await uploadImage(file)
-                        if (url) setForm({...form, image_url: url})
-                      }
-                    }}
-                  />
-                  <button
-                    onClick={() => fileRef.current?.click()}
-                    disabled={uploading}
-                    className="border rounded-lg px-3 py-2 text-xs text-gray-600 hover:bg-gray-50"
-                  >
-                    {uploading ? '업로드 중...' : '이미지 선택'}
-                  </button>
-                  <input
-                    value={form.image_url}
-                    onChange={e => setForm({...form, image_url: e.target.value})}
-                    placeholder="또는 이미지 URL 직접 입력"
-                    className="flex-1 border rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-orange-400"
-                  />
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  className="hidden"
+                  onChange={async e => {
+                    const file = e.target.files[0]
+                    e.target.value = ''
+                    if (file) {
+                      const url = await uploadImage(file)
+                      if (url) setForm(f => ({ ...f, image_url: url }))
+                    }
+                  }}
+                />
+                <div
+                  onClick={() => !uploading && fileRef.current?.click()}
+                  onDragOver={e => e.preventDefault()}
+                  onDrop={async e => {
+                    e.preventDefault()
+                    const file = e.dataTransfer.files?.[0]
+                    if (file && !uploading) {
+                      const url = await uploadImage(file)
+                      if (url) setForm(f => ({ ...f, image_url: url }))
+                    }
+                  }}
+                  className="flex items-center gap-3 border-2 border-dashed border-gray-300 hover:border-orange-400 rounded-xl p-3 cursor-pointer"
+                >
+                  {form.image_url
+                    ? <img src={form.image_url} alt="" className="w-20 h-20 object-cover rounded-lg border bg-white" />
+                    : <div className="w-20 h-20 rounded-lg bg-gray-100 flex items-center justify-center text-gray-300 text-xs">사진 없음</div>}
+                  <div className="flex-1 text-sm">
+                    <p className="font-semibold text-gray-700">{uploading ? '업로드 중…' : form.image_url ? '다른 사진으로 바꾸기' : '사진 파일 올리기'}</p>
+                    <p className="text-xs text-gray-400 mt-0.5">클릭하거나 파일을 끌어다 놓으세요 · PNG · JPG · WEBP, 5MB 이하</p>
+                  </div>
+                  {form.image_url && !uploading && (
+                    <button type="button" onClick={e => { e.stopPropagation(); setForm(f => ({ ...f, image_url: '' })) }} className="text-xs border rounded-lg px-2 py-1 text-gray-500 hover:bg-gray-50">사진 빼기</button>
+                  )}
                 </div>
+                <input
+                  value={form.image_url}
+                  onChange={e => setForm({...form, image_url: e.target.value})}
+                  placeholder="또는 이미지 링크(URL) 붙여넣기"
+                  className="mt-2 w-full border rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-orange-400"
+                />
               </div>
 
               <div className="flex items-center gap-2">
@@ -468,7 +483,7 @@ export default function AdminProducts() {
 
             <div className="flex gap-2 mt-6">
               <button onClick={() => setShowForm(false)} className="flex-1 border rounded-xl py-3 text-sm text-gray-600 hover:bg-gray-50">취소</button>
-              <button onClick={handleSave} className="flex-1 bg-orange-500 hover:bg-orange-600 text-white rounded-xl py-3 text-sm font-semibold">
+              <button onClick={handleSave} disabled={uploading} className="flex-1 disabled:opacity-40 bg-orange-500 hover:bg-orange-600 text-white rounded-xl py-3 text-sm font-semibold">
                 {editProduct ? '저장' : '추가'}
               </button>
             </div>
