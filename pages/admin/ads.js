@@ -59,6 +59,8 @@ export default function AdminAds() {
   const [msg, setMsg] = useState('')
   const [editor, setEditor] = useState(null) // { id?, ...item, products: [] }
   const [nameFilter, setNameFilter] = useState('')
+  const [splitOff, setSplitOff] = useState([]) // 나눠 배정에서 뺀 광고제품 id
+  const [splitOrder, setSplitOrder] = useState('alt') // alt(번갈아) | block(앞뒤로) | random
   const [library, setLibrary] = useState([]) // 전체 월의 지난 가이드 (보관함)
 
   const initRef = useRef(false)
@@ -326,6 +328,50 @@ export default function AdminAds() {
     persist(visiblePeople.map(n => ({ name: n, item, value })))
   }
 
+  // ───────── 나눠 배정: 보이는 사람을 고른 광고제품들에 1명당 1개씩 고르게 나눔 ─────────
+  const splitCandidates = items.filter(i => i.kind !== 'new')
+  const splitItems = splitCandidates.filter(i => !splitOff.includes(i.id) && i.products.length > 0)
+  const splitGroupOf = (idx, total, k) => splitOrder === 'block' ? Math.min(k - 1, Math.floor(idx * k / total)) : idx % k
+  const splitCounts = splitItems.map((_, g) => visiblePeople.filter((__, idx) => splitGroupOf(idx, visiblePeople.length, splitItems.length) === g).length)
+
+  function splitAssign() {
+    const sel = splitItems
+    if (sel.length < 2) { alert('나눌 광고제품을 2개 이상 골라주세요. (연결 제품이 없는 광고제품은 고를 수 없어요)'); return }
+    if (!visiblePeople.length) { alert('나눌 사람이 없어요.'); return }
+    const order = [...visiblePeople]
+    if (splitOrder === 'random') {
+      for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]] }
+    }
+    const summary = sel.map((it, g) => `${it.title} ${splitCounts[g]}명`).join('\n')
+    const how = splitOrder === 'alt' ? '명단 순서대로 번갈아' : splitOrder === 'block' ? '명단 앞쪽/뒤쪽으로' : '무작위로'
+    if (!confirm(`보이는 ${order.length}명을 ${how} 나눌까요?\n\n${summary}\n\n고른 광고제품 안에서는 1명당 1개만 남고, 기존 배정은 바뀝니다.`)) return
+    const changes = []
+    order.forEach((n, idx) => {
+      const g = splitGroupOf(idx, order.length, sel.length)
+      sel.forEach((item, k) => {
+        const cur = assign[`${n}|${item.id}`] || null
+        let value = null
+        if (k === g) {
+          if (item.pick_mode === 'one') value = cur && cur !== true && item.products.some(p => p.id === cur) ? cur : item.products[0].id
+          else value = true
+        }
+        if (cur !== value) changes.push({ name: n, item, value })
+      })
+    })
+    if (!changes.length) { setMsg('이미 그렇게 나눠져 있어요.'); return }
+    setAssign(prev => {
+      const next = { ...prev }
+      changes.forEach(({ name, item, value }) => {
+        const key = `${name}|${item.id}`
+        if (value) next[key] = value
+        else delete next[key]
+      })
+      return next
+    })
+    persist(changes)
+    setMsg(`나눠 배정 완료: ${sel.map((it, g) => `${it.title} ${splitCounts[g]}명`).join(' · ')}`)
+  }
+
   function personCount(name) {
     return items.filter(i => assign[`${name}|${i.id}`]).length
   }
@@ -489,6 +535,31 @@ export default function AdminAds() {
                         {saveState === 'saving' ? '저장 중…' : saveState === 'error' ? '저장 실패 - 새로고침 필요' : '✓ 고르는 즉시 자동 저장'}
                       </span>
                     </div>
+                    {splitCandidates.length >= 2 && (
+                      <div className="bg-orange-50 border border-orange-200 rounded-xl px-4 py-3 mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                        <span className="font-semibold text-gray-900 text-sm">나눠 배정</span>
+                        {splitCandidates.map(item => {
+                          const disabled = item.products.length === 0
+                          const on = !disabled && !splitOff.includes(item.id)
+                          const g = splitItems.findIndex(i => i.id === item.id)
+                          return (
+                            <label key={item.id} className={`flex items-center gap-1.5 text-sm ${disabled ? 'text-gray-400' : 'text-gray-700 cursor-pointer'}`} title={disabled ? '연결 제품이 없어요. 광고제품 · 가이드 탭 > 가이드 보기 · 수정에서 연결 제품을 추가하세요.' : ''}>
+                              <input type="checkbox" disabled={disabled} checked={on} onChange={e => setSplitOff(prev => e.target.checked ? prev.filter(id => id !== item.id) : [...prev, item.id])} className="accent-orange-500" />
+                              <span className="max-w-[220px] truncate">{item.title}</span>
+                              {on && g >= 0 && <b className="text-orange-600">{splitCounts[g]}명</b>}
+                              {disabled && <span className="text-xs text-red-500">(연결 제품 없음)</span>}
+                            </label>
+                          )
+                        })}
+                        <select value={splitOrder} onChange={e => setSplitOrder(e.target.value)} className="border rounded-lg px-2 py-1.5 text-sm bg-white">
+                          <option value="alt">명단 순서대로 번갈아</option>
+                          <option value="block">명단 앞쪽 / 뒤쪽으로</option>
+                          <option value="random">무작위</option>
+                        </select>
+                        <button onClick={splitAssign} disabled={splitItems.length < 2 || !visiblePeople.length} className="bg-orange-500 hover:bg-orange-600 disabled:opacity-40 text-white font-semibold px-4 py-1.5 rounded-lg text-sm">보이는 {visiblePeople.length}명 나눠 배정</button>
+                        <span className="text-xs text-gray-500 w-full">1명당 1개씩 고르게 나눠요. 검색·필터로 보이는 사람만 바뀌고, 나눈 뒤 칸에서 한 명씩 바꿀 수 있어요.</span>
+                      </div>
+                    )}
                     <div className="bg-white rounded-xl border overflow-hidden">
                       <div className="overflow-auto max-h-[70vh]">
                         <table className="text-sm min-w-full">
@@ -500,7 +571,9 @@ export default function AdminAds() {
                                 <th key={item.id} className="px-3 py-2 text-left align-top min-w-[190px]">
                                   <p className="text-xs text-gray-800 font-semibold leading-snug line-clamp-2">{item.kind === 'new' && <span className="inline-block bg-blue-100 text-blue-700 text-[11px] font-bold rounded px-1.5 py-0.5 mr-1 align-middle">신제품</span>}{item.title}</p>
                                   <div className="mt-1">
-                                    {item.pick_mode === 'one' ? (
+                                    {item.products.length === 0 ? (
+                                      <button onClick={() => openEdit(item)} className="text-xs text-red-500 underline font-normal">연결 제품 없음 → 추가하기</button>
+                                    ) : item.pick_mode === 'one' ? (
                                       <select value="" onChange={e => e.target.value && bulkColumn(item, e.target.value === '__none' ? null : e.target.value)} className="border rounded px-1 py-0.5 text-xs text-gray-500 w-full font-normal">
                                         <option value="">일괄 지정…</option>
                                         {item.products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -532,7 +605,12 @@ export default function AdminAds() {
                                     const v = assign[`${n}|${item.id}`]
                                     return (
                                       <td key={item.id} className={`px-3 py-2 ${v ? 'bg-orange-50' : ''}`}>
-                                        {item.pick_mode === 'one' ? (
+                                        {item.pick_mode === 'one' && item.products.length === 1 ? (
+                                          <label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+                                            <input type="checkbox" checked={!!v} onChange={e => setCell(n, item, e.target.checked ? item.products[0].id : null)} className="accent-orange-500 w-4 h-4" />
+                                            {v ? '배정' : ''}
+                                          </label>
+                                        ) : item.pick_mode === 'one' ? (
                                           <select value={v || ''} onChange={e => setCell(n, item, e.target.value || null)} className={`border rounded-md px-2 py-1 text-xs w-full ${v ? 'border-orange-300 text-gray-900' : 'text-gray-400'}`}>
                                             <option value="">—</option>
                                             {item.products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
