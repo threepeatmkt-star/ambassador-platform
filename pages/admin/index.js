@@ -39,6 +39,10 @@ export default function AdminDashboard() {
   const [rangeLoading, setRangeLoading] = useState(false)
   const [adAssignments, setAdAssignments] = useState([])
   const [rangeAdAssignments, setRangeAdAssignments] = useState([])
+  const [ambSearch, setAmbSearch] = useState('')
+  const [editAmb, setEditAmb] = useState(null) // 한 명 수정/추가 중인 앰버서더 { id | 'new', ... }
+  const [ambBusy, setAmbBusy] = useState(false)
+  const [ambMsg, setAmbMsg] = useState('')
 
   useEffect(() => {
     if (session) loadData()
@@ -160,6 +164,89 @@ export default function AdminDashboard() {
     setSettingsMonth(newMonth)
     setCurrentMonth(newMonth)
     alert(`신청 월이 ${newMonth}로 변경되었습니다. 상단 기준 월도 ${newMonth}로 바뀌었어요.`)
+  }
+
+  // ───────── 앰버서더 한 명씩 수정 · 추가 · 빼기 ─────────
+  const hasAddrDetail = ambassadors.some(a => 'address_detail' in a)
+
+  function startEditAmb(amb) {
+    setAmbMsg('')
+    if (!amb) { setEditAmb({ id: 'new', real_name: '', instagram: '', phone: '', zipcode: '', address: '', address_detail: '' }); return }
+    setEditAmb({
+      id: amb.id, orig: amb,
+      real_name: amb.real_name || '', instagram: amb.instagram || '', phone: amb.phone || '',
+      zipcode: amb.zipcode == null ? '' : String(amb.zipcode), address: amb.address || '', address_detail: amb.address_detail || '',
+    })
+  }
+
+  async function saveAmb() {
+    const d = editAmb
+    const name = d.real_name.trim()
+    if (!name) { setAmbMsg('본명을 입력해주세요.'); return }
+    if (!d.address.trim()) { setAmbMsg('주소를 입력해주세요.'); return }
+    if (ambassadors.some(a => a.real_name === name && a.id !== d.id)) { setAmbMsg(`'${name}' 본명이 이미 명단에 있어요.`); return }
+    const payload = {
+      real_name: name,
+      instagram: d.instagram.trim().replace(/^@/, ''),
+      phone: d.phone.replace(/[^0-9]/g, ''),
+      zipcode: d.zipcode.trim(),
+      address: d.address.trim(),
+    }
+    if (hasAddrDetail) payload.address_detail = d.address_detail.trim()
+    setAmbBusy(true); setAmbMsg('')
+    if (d.id === 'new') {
+      const { data, error } = await supabase.from('ambassadors').insert(payload).select().single()
+      setAmbBusy(false)
+      if (error) { setAmbMsg('추가 실패: ' + error.message); return }
+      setAmbassadors(prev => [...prev, data])
+      setEditAmb(null)
+      setAmbMsg(`${name} 님을 명단에 추가했어요.`)
+      return
+    }
+    const { data, error } = await supabase.from('ambassadors').update(payload).eq('id', d.id).select().single()
+    if (error) { setAmbBusy(false); setAmbMsg('저장 실패: ' + error.message); return }
+    // 본명을 바꾸면 신청·광고 배정도 새 이름으로 이어줌 (배정은 본명 기준)
+    const oldName = d.orig.real_name
+    let extra = ''
+    if (oldName !== name) {
+      const [r1, r2] = await Promise.all([
+        supabase.from('ad_assignments').update({ real_name: name }).eq('real_name', oldName),
+        supabase.from('applications').update({ real_name: name }).eq('real_name', oldName),
+      ])
+      const errs = [r1.error, r2.error].filter(Boolean)
+      extra = errs.length ? ` (신청·배정 이름 변경 실패: ${errs.map(e => e.message).join(', ')})` : ' · 신청·광고 배정도 새 이름으로 바꿈'
+      if (currentMonth) await loadMonthData(currentMonth)
+    }
+    setAmbassadors(prev => prev.map(a => a.id === d.id ? data : a))
+    setAmbBusy(false)
+    setEditAmb(null)
+    setAmbMsg(`${name} 저장 완료${extra}`)
+  }
+
+  async function deleteAmb() {
+    const d = editAmb
+    if (!confirm(`${d.orig.real_name} 님을 앰버서더 명단에서 뺄까요?\n지난 신청·배정 기록은 그대로 남아요.`)) return
+    setAmbBusy(true)
+    const { error } = await supabase.from('ambassadors').delete().eq('id', d.id)
+    setAmbBusy(false)
+    if (error) { setAmbMsg('빼기 실패: ' + error.message); return }
+    setAmbassadors(prev => prev.filter(a => a.id !== d.id))
+    setEditAmb(null)
+    setAmbMsg(`${d.orig.real_name} 님을 명단에서 뺐어요.`)
+  }
+
+  // 지금 명단 그대로 엑셀 (업로드 양식과 같은 열) - 한 명씩 고친 내용이 재업로드로 지워지지 않게
+  function downloadRoster() {
+    const rows = ambassadors.map(a => ({
+      '본명': a.real_name,
+      '연락처': a.phone || '',
+      '우편번호': a.zipcode || '',
+      '주소': [a.address, a.address_detail].filter(Boolean).join(' '),
+      '인스타그램': a.instagram || '',
+    }))
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), '앰버서더 명단')
+    XLSX.writeFile(wb, `삼대오백_앰버서더명단_${new Date().toISOString().slice(0, 10)}.xlsx`)
   }
 
   function getAmbassadorInfo(realName) {
@@ -504,14 +591,48 @@ export default function AdminDashboard() {
             <PageHeader
               title="앰버서더 명단"
               desc={`총 ${ambassadors.length}명${lastUploaded ? ` · 최신 업데이트 ${new Date(lastUploaded).toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' })}` : ''}`}
-              actions={
+              actions={<>
+                <button onClick={() => startEditAmb(null)} className="border-2 border-orange-500 text-orange-600 bg-white hover:bg-orange-50 font-semibold px-5 py-2.5 rounded-xl">+ 한 명 추가</button>
+                <button onClick={downloadRoster} className="border bg-white rounded-xl px-4 py-2.5 text-gray-700 hover:bg-gray-50 font-medium">현재 명단 엑셀</button>
                 <a href="/admin/ambassadors-upload" className="flex items-center gap-2 bg-orange-500 hover:bg-orange-600 text-white font-semibold px-5 py-2.5 rounded-xl">
                   <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
                   엑셀로 업로드
                 </a>
-              }
+              </>}
             />
+            <div className="flex flex-wrap items-center gap-3 mb-3">
+              <input value={ambSearch} onChange={e => setAmbSearch(e.target.value)} placeholder="이름 · 인스타 검색" className="border rounded-xl px-4 py-2.5 w-56 focus:outline-none focus:ring-2 focus:ring-orange-400" />
+              <span className="text-xs text-gray-500">이사·번호 변경은 [수정]에서 한 명씩 고치세요. 엑셀로 다시 올리면 명단 전체가 바뀌니, 먼저 [현재 명단 엑셀]을 받아서 고쳐 올리세요.</span>
+              <div className="flex-1" />
+              {ambMsg && <span className="text-sm font-medium text-orange-600">{ambMsg}</span>}
+            </div>
+            {(() => {
+              const ambInput = 'mt-1 border rounded-lg px-3 py-2 text-sm text-gray-900 w-full bg-white focus:outline-none focus:ring-2 focus:ring-orange-400'
+              const setD = patch => setEditAmb(prev => ({ ...prev, ...patch }))
+              const editForm = (
+                <div className="bg-orange-50/60 border border-orange-200 rounded-xl p-4">
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
+                    <label className="text-xs text-gray-500">본명<input value={editAmb?.real_name || ''} onChange={e => setD({ real_name: e.target.value })} className={ambInput} /></label>
+                    <label className="text-xs text-gray-500">인스타그램 (@ 없이)<input value={editAmb?.instagram || ''} onChange={e => setD({ instagram: e.target.value })} className={ambInput} /></label>
+                    <label className="text-xs text-gray-500">연락처<input value={editAmb?.phone || ''} onChange={e => setD({ phone: e.target.value })} placeholder="01012345678" className={ambInput} /></label>
+                    <label className="text-xs text-gray-500">우편번호<input value={editAmb?.zipcode || ''} onChange={e => setD({ zipcode: e.target.value })} className={ambInput} /></label>
+                    <label className={`text-xs text-gray-500 ${hasAddrDetail ? 'col-span-2 md:col-span-3' : 'col-span-2 md:col-span-4'}`}>주소<input value={editAmb?.address || ''} onChange={e => setD({ address: e.target.value })} className={ambInput} /></label>
+                    {hasAddrDetail && <label className="text-xs text-gray-500 col-span-2 md:col-span-1">상세주소<input value={editAmb?.address_detail || ''} onChange={e => setD({ address_detail: e.target.value })} className={ambInput} /></label>}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button onClick={saveAmb} disabled={ambBusy} className="bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white font-semibold px-5 py-2 rounded-lg text-sm">{ambBusy ? '저장 중…' : editAmb?.id === 'new' ? '추가' : '저장'}</button>
+                    <button onClick={() => { setEditAmb(null); setAmbMsg('') }} disabled={ambBusy} className="border bg-white rounded-lg px-4 py-2 text-sm text-gray-600 hover:bg-gray-50">취소</button>
+                    {editAmb?.orig && editAmb.real_name.trim() !== editAmb.orig.real_name && <span className="text-xs text-amber-600">본명을 바꾸면 신청·광고 배정도 새 이름으로 옮겨져요.</span>}
+                    <div className="flex-1" />
+                    {editAmb?.id !== 'new' && <button onClick={deleteAmb} disabled={ambBusy} className="border border-red-200 text-red-500 rounded-lg px-3 py-2 text-xs hover:bg-red-50">명단에서 빼기</button>}
+                  </div>
+                </div>
+              )
+              const q = ambSearch.trim().replace(/^@/, '')
+              const shown = ambassadors.filter(a => !q || (a.real_name || '').includes(q) || (a.instagram || '').includes(q))
+              return (
             <div className="bg-white rounded-xl border overflow-hidden">
+              {editAmb?.id === 'new' && <div className="p-3 border-b"><p className="text-sm font-semibold text-gray-900 mb-2">새 앰버서더 추가</p>{editForm}</div>}
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
@@ -520,24 +641,32 @@ export default function AdminDashboard() {
                       <th className="px-4 py-3 text-left text-gray-500 font-medium">인스타그램</th>
                       <th className="px-4 py-3 text-left text-gray-500 font-medium">연락처</th>
                       <th className="px-4 py-3 text-left text-gray-500 font-medium">주소</th>
+                      <th className="px-4 py-3"></th>
                     </tr>
                   </thead>
                   <tbody>
-                    {ambassadors.map((amb, i) => (
+                    {shown.map((amb, i) => editAmb?.id === amb.id ? (
+                      <tr key={amb.id} className="border-b last:border-b-0">
+                        <td colSpan={5} className="px-3 py-3"><p className="text-sm font-semibold text-gray-900 mb-2">{amb.real_name} 수정</p>{editForm}</td>
+                      </tr>
+                    ) : (
                       <tr key={amb.id} className={`border-b last:border-b-0 ${i % 2 === 0 ? '' : 'bg-gray-50/30'}`}>
                         <td className="px-4 py-3 font-medium text-gray-900 whitespace-nowrap">{amb.real_name}</td>
                         <td className="px-4 py-3 text-gray-500">@{amb.instagram || '-'}</td>
                         <td className="px-4 py-3 text-gray-500">{amb.phone || '-'}</td>
-                        <td className="px-4 py-3 text-gray-500 text-xs">{amb.address} {amb.address_detail}</td>
+                        <td className="px-4 py-3 text-gray-500 text-xs">{amb.zipcode ? `(${amb.zipcode}) ` : ''}{amb.address} {amb.address_detail}</td>
+                        <td className="px-4 py-3 text-right"><button onClick={() => startEditAmb(amb)} className="border rounded-lg px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-orange-50 hover:border-orange-300">수정</button></td>
                       </tr>
                     ))}
-                    {ambassadors.length === 0 && (
-                      <tr><td colSpan={4} className="px-4 py-8 text-center text-gray-400">앰버서더 데이터가 없습니다.</td></tr>
+                    {shown.length === 0 && (
+                      <tr><td colSpan={5} className="px-4 py-8 text-center text-gray-400">{ambassadors.length ? '검색 결과가 없습니다.' : '앰버서더 데이터가 없습니다.'}</td></tr>
                     )}
                   </tbody>
                 </table>
               </div>
             </div>
+              )
+            })()}
           </div>
         )}
 
